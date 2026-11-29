@@ -1,8 +1,12 @@
 import { defineConfig } from 'vite';
 import { builtinModules } from 'module';
+import { readFileSync } from 'node:fs';
 
-// Get all Node.js built-in modules
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const builtins = builtinModules.filter(m => !m.startsWith('_'));
+// Runtime dependencies stay external: npm installs them once, instead of a
+// second bundled copy inside dist.
+const dependencies = Object.keys(pkg.dependencies ?? {});
 
 export default defineConfig({
   build: {
@@ -13,19 +17,14 @@ export default defineConfig({
       fileName: format => `index.${format === 'es' ? 'js' : 'cjs'}`,
     },
     rollupOptions: {
-      external: [...builtins.map(m => `node:${m}`), ...builtins, 'nock', 'node-fetch', 'openai'],
-      output: {
-        exports: 'auto',
-        // Provide global variables to use in UMD build
-        globals: {
-          nock: 'nock',
-          'node-fetch': 'fetch',
-          openai: 'OpenAI',
-        },
-      },
+      external: id =>
+        id.startsWith('node:') ||
+        builtins.includes(id) ||
+        dependencies.some(dep => id === dep || id.startsWith(`${dep}/`)),
+      output: { exports: 'auto' },
     },
-    target: 'node18',
-    sourcemap: true,
+    target: 'node20',
+    sourcemap: false,
     minify: false,
   },
 });
