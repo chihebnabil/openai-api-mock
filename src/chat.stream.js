@@ -1,28 +1,10 @@
-import { Readable } from 'node:stream';
-import { getSteamChatObject } from './utils/responseGenerators.js';
+import { createChatStreamChunks } from './utils/responseGenerators.js';
+import { framesToStream } from './utils/sse.js';
 
-export function createChatStream(requestBody) {
-  const stream = new Readable({
-    read() {},
-  });
-
-  let count = 0;
-  const maxCount = 5;
-
-  function sendData() {
-    setTimeout(() => {
-      if (count < maxCount - 1) {
-        stream.push(`data: ${getSteamChatObject(requestBody)}\n\n`);
-        count++;
-        sendData(); // Call the function recursively until the last iteration
-      } else if (count === maxCount - 1) {
-        stream.push(`data: [DONE]\n\n`);
-        stream.push(null); // End the stream after sending the data
-      }
-    }, 200);
-  }
-
-  sendData(); // Start sending data
-
-  return stream;
+export function createChatStream(requestBody, { chunkDelay = 0 } = {}) {
+  const frames = createChatStreamChunks(requestBody).map(
+    chunk => `data: ${JSON.stringify(chunk)}\n\n`,
+  );
+  frames.push('data: [DONE]\n\n');
+  return framesToStream(frames, chunkDelay);
 }

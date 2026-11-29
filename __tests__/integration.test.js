@@ -1,4 +1,5 @@
 import fetch from 'node-fetch';
+import http from 'node:http';
 import { mockOpenAIResponse, stopMocking } from '../dist/index.js';
 import OpenAI from 'openai';
 
@@ -26,7 +27,7 @@ describe('Mock OpenAI Chat & Image generation API', () => {
       expect(response).toHaveProperty('id');
       expect(response).toHaveProperty('object', 'chat.completion');
       expect(response).toHaveProperty('created');
-      expect(response.model).toEqual('gpt-3.5-turbo-mock');
+      expect(response.model).toEqual('gpt-3.5-turbo');
       expect(Array.isArray(response.choices)).toBe(true);
       expect(response.choices[0]).toHaveProperty('index', 0);
       expect(response.choices[0]).toHaveProperty('message');
@@ -51,7 +52,7 @@ describe('Mock OpenAI Chat & Image generation API', () => {
         expect(part).toHaveProperty('id');
         expect(part).toHaveProperty('object', 'chat.completion.chunk');
         expect(part).toHaveProperty('created');
-        expect(part).toHaveProperty('model', 'gpt-3.5-turbo-mock');
+        expect(part).toHaveProperty('model', 'gpt-3.5-turbo');
         expect(part.choices[0]).toHaveProperty('index', 0);
         expect(part.choices[0]).toHaveProperty('delta');
         if (part.choices[0]?.delta?.content) {
@@ -96,7 +97,7 @@ describe('Mock OpenAI Chat & Image generation API', () => {
         function_call: { name: 'get_recipes' },
       });
 
-      expect(response.model).toEqual('gpt-3.5-turbo-mock');
+      expect(response.model).toEqual('gpt-3.5-turbo');
       expect(response.choices[0]).toHaveProperty('finish_reason', 'function_call');
       expect(response.choices[0].message.function_call).toHaveProperty('name', 'get_recipes');
       expect(response.choices[0].message.function_call).toHaveProperty('arguments');
@@ -165,7 +166,7 @@ describe('Mock OpenAI Chat & Image generation API', () => {
         tool_choice: 'auto',
       });
 
-      expect(response.model).toEqual('gpt-3.5-turbo-mock');
+      expect(response.model).toEqual('gpt-3.5-turbo');
       expect(response.choices[0]).toHaveProperty('finish_reason', 'tool_calls');
       expect(Array.isArray(response.choices[0].message.tool_calls)).toBe(true);
 
@@ -190,7 +191,7 @@ describe('Mock OpenAI Chat & Image generation API', () => {
       expect(response.data.length).toBe(1);
       expect(response.data[0]).toHaveProperty('revised_prompt');
       expect(response.data[0]).toHaveProperty('url');
-      expect(response.data[0].url).toMatch(/^http:\/\//);
+      expect(response.data[0].url).toMatch(/^https:\/\//);
     });
 
     it('should handle multiple image generation', async () => {
@@ -206,18 +207,25 @@ describe('Mock OpenAI Chat & Image generation API', () => {
       expect(response.data.length).toBe(3);
       response.data.forEach(image => {
         expect(image).toHaveProperty('url');
-        expect(image.url).toMatch(/^http:\/\//);
+        expect(image.url).toMatch(/^https:\/\//);
       });
     });
   });
 
-  it('should allow other requests', async () => {
-    const response = await fetch('https://jsonplaceholder.typicode.com/todos');
-    const data = await response.json();
+  it('should allow requests to other hosts', async () => {
+    const server = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify([{ id: 1, title: 'real response' }]));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
 
-    expect(data[0]).toHaveProperty('id');
-    expect(data[0]).toHaveProperty('userId');
-    expect(data[0]).toHaveProperty('title');
-    expect(data[0]).toHaveProperty('completed');
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/todos`);
+      const data = await response.json();
+      expect(data[0]).toEqual({ id: 1, title: 'real response' });
+    } finally {
+      server.close();
+    }
   });
 });

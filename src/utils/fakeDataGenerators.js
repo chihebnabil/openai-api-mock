@@ -1,25 +1,27 @@
-import { faker } from '@faker-js/faker';
+import { faker } from './faker.js';
+
+/**
+ * Build fake arguments for a JSON-schema `parameters` object.
+ * Missing or empty schemas produce `{}`.
+ */
+export function generateArgumentsFromSchema(parameters) {
+  const argumentsObject = {};
+  Object.entries(parameters?.properties ?? {}).forEach(([paramName, paramDetails]) => {
+    argumentsObject[paramName] = generateFakeData(
+      paramDetails?.type,
+      paramDetails ?? {},
+      paramName,
+    );
+  });
+  return JSON.stringify(argumentsObject);
+}
 
 export function generateToolCallArguments(requestBody) {
-  const { parameters } = requestBody.tools[0].function;
-  const argumentsObject = {};
-
-  Object.entries(parameters.properties).forEach(([paramName, paramDetails]) => {
-    argumentsObject[paramName] = generateFakeData(paramDetails.type, paramDetails, paramName);
-  });
-
-  return JSON.stringify(argumentsObject, null, 2);
+  return generateArgumentsFromSchema(requestBody.tools[0].function?.parameters);
 }
 
 export function generateFunctionCallArguments(requestBody) {
-  const { parameters } = requestBody.functions[0];
-  const argumentsObject = {};
-
-  Object.entries(parameters.properties).forEach(([paramName, paramDetails]) => {
-    argumentsObject[paramName] = generateFakeData(paramDetails.type, paramDetails, paramName);
-  });
-
-  return JSON.stringify(argumentsObject, null, 2);
+  return generateArgumentsFromSchema(requestBody.functions[0].parameters);
 }
 
 export function generateFakeData(type, properties, name) {
@@ -27,6 +29,7 @@ export function generateFakeData(type, properties, name) {
     case 'string':
       return generateFakeStringData(name);
     case 'number':
+    case 'integer':
       return faker.number.int({ max: 100 });
     case 'array':
       return generateFakeArray(properties);
@@ -40,7 +43,7 @@ export function generateFakeData(type, properties, name) {
 }
 
 export function generateFakeArray(properties) {
-  const arrayItemsType = properties.items.type;
+  const arrayItemsType = properties.items?.type;
   return Array.from({ length: 5 }, () => {
     if (arrayItemsType === 'string') {
       return faker.lorem.words(1);
@@ -48,12 +51,13 @@ export function generateFakeArray(properties) {
       const itemProperties = properties.items.properties;
       return generateFakeData('object', { properties: itemProperties }, 'item');
     }
+    return generateFakeData(arrayItemsType, properties.items ?? {}, 'item');
   });
 }
 
 export function generateFakeObject(properties) {
   const itemObject = {};
-  Object.entries(properties.properties).forEach(([itemName, itemDetails]) => {
+  Object.entries(properties.properties ?? {}).forEach(([itemName, itemDetails]) => {
     itemObject[itemName] = generateFakeData(itemDetails.type, itemDetails, itemName);
   });
   return itemObject;

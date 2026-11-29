@@ -98,7 +98,7 @@ const response = await openai.chat.completions.create({
 //   }],
 //   "created": 1640995200,
 //   "id": "chatcmpl-test123456789",
-//   "model": "gpt-3.5-mock",
+//   "model": "gpt-3.5-turbo", // the model you requested
 //   "object": "chat.completion",
 //   "usage": {
 //     "completion_tokens": 10,
@@ -192,7 +192,7 @@ const mockControl = mockOpenAIResponse(true);
 // Get available templates
 const templates = mockControl.getResponseTemplates();
 console.log('Available templates:', Object.keys(templates));
-// ["SIMPLE_CHAT", "FUNCTION_CALL", "TOOL_CALL", "IMAGE_GENERATION"]
+// ["SIMPLE_CHAT", "FUNCTION_CALL", "TOOL_CALL", "RESPONSE", "IMAGE_GENERATION", "EMBEDDING"]
 
 // Create a custom template based on existing one
 const customTemplate = mockControl.createResponseTemplate('SIMPLE_CHAT', {

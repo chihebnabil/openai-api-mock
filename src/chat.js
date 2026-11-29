@@ -1,14 +1,15 @@
 import {
   createDefaultResponse,
   createFunctionCallingResponse,
+  wantsToolCall,
 } from './utils/responseGenerators.js';
 
-export function getChatResponce(requestBody) {
+export function getChatResponse(requestBody) {
   const created = Math.floor(Date.now() / 1000);
 
-  if (!requestBody.functions && !requestBody.tools) {
-    return createDefaultResponse(created, requestBody);
+  if (wantsToolCall(requestBody)) {
+    return createFunctionCallingResponse(requestBody, created);
   }
 
-  return createFunctionCallingResponse(requestBody, created);
+  return createDefaultResponse(created, requestBody);
 }

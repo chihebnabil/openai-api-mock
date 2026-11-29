@@ -1,376 +1,318 @@
 # OpenAI API Mock
 
-This is a Node.js module for mocking OpenAI API responses in a development environment .
+Mock the OpenAI API (and OpenAI-compatible APIs) in Node.js, so tests and local development never call the real API or spend money.
 
 [![Tests](https://github.com/chihebnabil/openai-api-mock/actions/workflows/test.yml/badge.svg)](https://github.com/chihebnabil/openai-api-mock/actions/workflows/test.yml)
 
-It's useful for testing and development purposes when you don't want to make actual API calls.
+Works with the official `openai` SDK, `fetch` and any HTTP client, because it intercepts requests with [nock](https://github.com/nock/nock). Mocked endpoints:
 
-The module supports the following OpenAI API endpoints:
+- **Chat Completions**: plain, streaming, tool calls and legacy function calls
+- **Responses API**: plain, streaming and function calls
+- **Embeddings**: deterministic vectors with real dimensions and validation
+- **Image generation**: DALL·E URLs, `b64_json`, and `gpt-image` models with token usage
 
-- chat completions
-- chat completions with streaming
-- chat completions with functions
-- image generations
-- embeddings
+Every response carries a realistic `usage` block (tokens grow with the prompt and the reply), so code that tracks tokens or cost can be tested too.
 
 ## Table of Contents
 
 - [Installation](#installation)
-- [Usage](#usage)
-- [Consistent Outputs for Testing](#consistent-outputs-for-testing)
-- [Intercepted URLs](#intercepted-urls)
-- [TypeScript Support](#typescript-support)
-- [Dependencies](#dependencies)
+- [Quick start](#quick-start)
+- [When mocking turns on](#when-mocking-turns-on)
+- [Options](#options)
+- [Control methods](#control-methods)
+- [Token usage](#token-usage)
+- [Streaming](#streaming)
+- [Responses API](#responses-api)
+- [Embeddings](#embeddings)
+- [Images](#images)
+- [OpenAI-compatible services](#openai-compatible-services)
+- [Unmocked endpoints](#unmocked-endpoints)
+- [Consistent outputs for testing](#consistent-outputs-for-testing)
+- [See what each customer costs you in production](#see-what-each-customer-costs-you-in-production)
+- [Upgrading from 0.4](#upgrading-from-04)
+- [TypeScript](#typescript)
 - [License](#license)
 
 ## Installation
-
-You can install this module using npm as a dev dependency :
 
 ```sh
 npm install -D openai-api-mock
 ```
 
-## Usage
+Requires Node.js 20.19+ or 22.13+.
 
-The module supports both ESM and CommonJS imports:
+## Quick start
 
 ```js
-// ESM
+import OpenAI from 'openai';
 import { mockOpenAIResponse } from 'openai-api-mock';
 
-// CommonJS
-const { mockOpenAIResponse } = require('openai-api-mock');
-```
+mockOpenAIResponse(true); // true = mock regardless of NODE_ENV
 
-Then, call the mockOpenAIResponse function to set up the mock response:
-
-```js
-// Basic usage
-mockOpenAIResponse();
-
-// Force mocking regardless of environment
-mockOpenAIResponse(true);
-
-// With configuration options
-mockOpenAIResponse(false, {
-  includeErrors: true, // Simulate random API errors
-  latency: 1000, // Add 1 second delay to responses
-  logRequests: true, // Log incoming requests to console
-  seed: 12345, // Seed for consistent/deterministic responses
-  useFixedResponses: true, // Use predefined fixed response templates
-  baseUrl: 'https://api.openai.com', // Base URL for OpenAI API or compatible service
-});
-```
-
-The function accepts two parameters:
-
-- `force` (boolean): Determines whether the mock response should be used regardless of the environment. If false or not provided, mocking only occurs in development environment.
-- `options` (object): Additional configuration options
-  - `includeErrors` (boolean): When true, randomly simulates API errors
-  - `latency` (number): Adds artificial delay to responses in milliseconds
-  - `logRequests` (boolean): Logs incoming requests to console for debugging
-  - `seed` (number|string): Seed value for consistent/deterministic responses using faker.js
-  - `useFixedResponses` (boolean): Use predefined fixed response templates for completely consistent responses
-  - `baseUrl` (string): Base URL for the OpenAI API or OpenAI-compatible service (defaults to `https://api.openai.com`)
-
-The function returns an object with control methods:
-
-```js
-const mock = mockOpenAIResponse();
-
-// Check if mocking is active
-console.log(mock.isActive);
-
-// Stop all mocks
-mock.stopMocking();
-
-// Seed management for consistent outputs
-mock.setSeed(12345); // Set a new seed for deterministic responses
-mock.resetSeed(); // Reset to random responses
-
-// Template management
-const templates = mock.getResponseTemplates(); // Get available templates
-const customTemplate = mock.createResponseTemplate('SIMPLE_CHAT', {
-  choices: [{ message: { content: 'Custom response' } }],
-});
-
-// Add custom endpoint mock (uses configured base URL)
-mock.addCustomEndpoint('POST', '/v1/custom', (uri, body) => {
-  return [200, { custom: 'response' }];
-});
-```
-
-### Using with OpenAI-Compatible Services
-
-The library supports mocking any OpenAI-compatible API by configuring the `baseUrl` option. This is useful when working with services like Azure OpenAI, local models, or other OpenAI-compatible endpoints.
-
-```js
-// Mock Azure OpenAI Service
-mockOpenAIResponse(true, {
-  baseUrl: 'https://your-resource.openai.azure.com',
-  logRequests: true,
-});
-
-// Mock local OpenAI-compatible server (e.g., Ollama, LocalAI)
-mockOpenAIResponse(true, {
-  baseUrl: 'http://localhost:11434', // Ollama default port
-  logRequests: true,
-});
-
-// Mock other OpenAI-compatible services
-mockOpenAIResponse(true, {
-  baseUrl: 'https://api.anthropic.com', // or other compatible endpoints
-  logRequests: true,
-});
-
-// Your existing OpenAI client code will work unchanged
-const openai = new OpenAI({
-  apiKey: 'your-api-key',
-  baseURL: 'https://your-resource.openai.azure.com', // This will be mocked
-});
+const openai = new OpenAI({ apiKey: 'test-key' });
 
 const response = await openai.chat.completions.create({
-  model: 'gpt-4',
-  messages: [{ role: 'user', content: 'Hello!' }],
+  model: 'gpt-4o-mini',
+  messages: [{ role: 'user', content: 'Suggest 5 recipes' }],
 });
 ```
-
-When using custom `baseUrl`, the mock will:
-
-- Intercept requests to the specified base URL instead of `api.openai.com`
-- Block network connections to that specific host while allowing other network requests
-- Apply all the same mocking behavior (errors, latency, seeding, etc.) to the custom endpoint
-
-### Example responses
 
 ```js
-// Call the mockOpenAIResponse function once to set up the mock
-mockOpenAIResponse();
-
-// Now, when you call the OpenAI API, it will return a mock response
-const response = await openai.chat.completions.create({
-  model: 'gpt-3.5',
-  messages: [
-    { role: 'system', content: "You're an expert chef" },
-    { role: 'user', content: 'Suggest at least 5 recipes' },
-  ],
-});
-```
-
-In this example, the `response` constant will contain mock data, simulating a response from the OpenAI API:
-
-```javascript
 {
-    choices: [
-        {
-          finish_reason: 'stop',
-          index: 0,
-          message: [Object],
-          logprobs: null
-        }
-      ],
-      created: 1707040459,
-      id: 'chatcmpl-tggOnwW8Lp2XiwQ8dmHHAcNYJ8CfzR',
-      model: 'gpt-3.5-mock',
-      object: 'chat.completion',
-      usage: { completion_tokens: 17, prompt_tokens: 57, total_tokens: 74 }
-}
-```
-
-The library also supports mocking `stream` responses
-
-```js
-// Call the mockOpenAIResponse function once to set up the mock
-mockOpenAIResponse();
-// Now, when you call the OpenAI API, it will return a mock response
-const response = await openai.chat.completions.create({
-  model: 'gpt-3.5',
-  stream: true,
-  messages: [
-    { role: 'system', content: "You're an expert chef" },
-    { role: 'user', content: 'Suggest at least 5 recipes' },
+  id: 'chatcmpl-Xq3...',
+  object: 'chat.completion',
+  created: 1764456000,
+  model: 'gpt-4o-mini', // the model you asked for
+  choices: [
+    {
+      index: 0,
+      message: { role: 'assistant', content: 'Cometes adulescens videlicet...', refusal: null },
+      logprobs: null,
+      finish_reason: 'stop',
+    },
   ],
-});
-
-// then read it
-for await (const part of response) {
-  console.log(part.choices[0]?.delta?.content || '');
+  usage: { prompt_tokens: 12, completion_tokens: 18, total_tokens: 30 },
+  system_fingerprint: null,
 }
 ```
 
-### Embeddings
+CommonJS works too: `const { mockOpenAIResponse } = require('openai-api-mock');`
 
-The embeddings endpoint (`/v1/embeddings`) is mocked with full API compatibility: model dimension defaults (`1536` for `ada-002`/`3-small`, `3072` for `3-large`), the `dimensions` parameter, `encoding_format: 'base64'`, array and token-array inputs, usage reporting, and the same validation errors as the real API (missing parameters, non-embedding models, oversized arrays, etc.).
+## When mocking turns on
 
-```js
-mockOpenAIResponse(true);
+Mocking is opt-in, so a production server can never serve fake AI responses by accident.
 
-const response = await openai.embeddings.create({
-  model: 'text-embedding-3-small',
-  input: 'The food was delicious and the waiter...',
-});
+| Condition                                  | Mocks? |
+| ------------------------------------------ | ------ |
+| `mockOpenAIResponse(true)`                 | Yes    |
+| `OPENAI_API_MOCK=1` (or `true`, `on`)      | Yes    |
+| `OPENAI_API_MOCK=0` (or `false`, `off`)    | No     |
+| `NODE_ENV=development`                     | Yes    |
+| `NODE_ENV` unset, `production` or `test`   | No     |
 
-// {
-//   object: 'list',
-//   data: [
-//     {
-//       object: 'embedding',
-//       index: 0,
-//       embedding: [0.0231, -0.0093, ...], // 1536 floats
-//     },
-//   ],
-//   model: 'text-embedding-3-small',
-//   usage: { prompt_tokens: 11, total_tokens: 11 },
-// }
-```
+`OPENAI_API_MOCK` wins over `NODE_ENV`. When mocking is off, `mockOpenAIResponse()` returns `{ isActive: false }` and changes nothing.
 
-**Deterministic vectors.** Embedding vectors are derived from a hash of the input (not random), so the same input always produces the exact same unit-length vector — independent of seeds, call order, or test runs. This makes them ideal for snapshot tests and for verifying cosine-similarity/deduplication logic in CI:
+## Options
 
 ```js
-const [a, b] = await Promise.all([
-  openai.embeddings.create({ model: 'text-embedding-3-small', input: 'hello world' }),
-  openai.embeddings.create({ model: 'text-embedding-3-small', input: 'hello world' }),
-]);
-
-console.log(JSON.stringify(a) === JSON.stringify(b)); // true
-console.log(a.data[0].embedding); // always the same 1536 floats
+mockOpenAIResponse(force, {
+  baseUrl: 'https://api.openai.com', // OpenAI or any OpenAI-compatible service
+  latency: 0, // ms before each response starts
+  streamChunkDelay: 20, // ms between streamed chunks
+  includeErrors: false, // randomly fail some requests
+  errorRate: 0.05, // share of requests that fail when includeErrors is on
+  seed: null, // number or string for reproducible outputs
+  useFixedResponses: false, // return fixed templates instead of generated text
+  logRequests: false, // log request bodies to the console
+});
 ```
 
-> Note: vectors are deterministic but not semantically meaningful — two different strings do not produce similar vectors. The value is reproducibility, not semantic search accuracy.
+With `includeErrors`, chat, Responses and embeddings requests fail with a `429 rate_limit_exceeded`, and image requests with a `400 content_policy_violation`. Error bodies have the same `message`, `type`, `param` and `code` fields as the real API, and which requests fail follows `seed`.
 
-## Consistent Outputs for Testing
-
-The library provides several mechanisms to achieve consistent, deterministic outputs for reliable testing:
-
-### Seed-based Consistency
-
-Use seeds to ensure reproducible responses across test runs:
-
-```js
-// Set up mock with a fixed seed
-const mock = mockOpenAIResponse(true, { seed: 12345 });
-
-// Multiple calls will return identical responses
-const response1 = await openai.chat.completions.create({
-  model: 'gpt-3.5-turbo',
-  messages: [{ role: 'user', content: 'Hello' }],
-});
-
-const response2 = await openai.chat.completions.create({
-  model: 'gpt-3.5-turbo',
-  messages: [{ role: 'user', content: 'Hello' }],
-});
-
-// response1 and response2 will be identical
-console.log(JSON.stringify(response1) === JSON.stringify(response2)); // true
-```
-
-### Fixed Response Templates
-
-For maximum consistency, use predefined response templates:
-
-```js
-// Enable fixed responses
-const mock = mockOpenAIResponse(true, { useFixedResponses: true });
-
-const response = await openai.chat.completions.create({
-  model: 'gpt-3.5-turbo',
-  messages: [{ role: 'user', content: 'Any message' }],
-});
-
-// Will always return the same fixed response
-console.log(response.choices[0].message.content);
-// "This is a consistent test response."
-```
-
-### Runtime Seed Management
-
-Change seeds during runtime for different test scenarios:
+## Control methods
 
 ```js
 const mock = mockOpenAIResponse(true);
 
-// Test scenario A
-mock.setSeed(12345);
-const responseA = await openai.chat.completions.create({...});
+mock.isActive; // true when mocking turned on
+mock.stopMocking(); // remove this library's mocks (your own nock mocks stay)
+mock.setSeed(12345); // deterministic outputs from here on
+mock.resetSeed(); // back to random outputs
+mock.getResponseTemplates(); // the fixed templates
+mock.createResponseTemplate('SIMPLE_CHAT', { choices: [{ message: { content: 'Hi' } }] });
 
-// Test scenario B
-mock.setSeed(54321);
-const responseB = await openai.chat.completions.create({...});
-
-// Reset to random behavior
-mock.resetSeed();
-const responseRandom = await openai.chat.completions.create({...});
+// Mock any other endpoint on the same base URL
+mock.addCustomEndpoint('GET', '/v1/models', () => [200, { object: 'list', data: [] }]);
 ```
 
-For comprehensive examples and best practices, see [CONSISTENCY_EXAMPLES.md](./CONSISTENCY_EXAMPLES.md).
+`stopMocking` is also exported on its own: `import { stopMocking } from 'openai-api-mock'`.
 
-## Intercepted URLs
+## Token usage
 
-This module uses the `nock` library to intercept HTTP calls to OpenAI API endpoints. By default, it intercepts:
+Usage is estimated the way OpenAI counts it, at about 4 characters per token:
 
-- `https://api.openai.com/v1/chat/completions`: This endpoint is used for generating chat completions.
-- `https://api.openai.com/v1/images/generations`: This endpoint is used for generating images.
-- `https://api.openai.com/v1/embeddings`: This endpoint is used for generating embeddings.
+- **Prompt tokens**: the text of every message, plus the chat format's per-message overhead, plus tool and function schemas. Image inputs count 85 tokens each.
+- **Completion tokens**: the length of the generated reply, or of the tool call's name and arguments.
+- **`max_tokens` / `max_completion_tokens`** (Chat) and **`max_output_tokens`** (Responses) cut the reply to fit and report `finish_reason: 'length'` or `status: 'incomplete'`.
 
-When using the `baseUrl` option, the intercepted URLs will use your configured base URL instead:
+The numbers are estimates, not tokenizer-exact, but they move the way real usage does: a longer prompt costs more.
+
+## Streaming
 
 ```js
-// Custom base URL example
-mockOpenAIResponse(true, { baseUrl: 'https://your-api.example.com' });
+const stream = await openai.chat.completions.create({
+  model: 'gpt-4o-mini',
+  stream: true,
+  stream_options: { include_usage: true },
+  messages: [{ role: 'user', content: 'Hello' }],
+});
 
-// Will intercept:
-// - https://your-api.example.com/v1/chat/completions
-// - https://your-api.example.com/v1/images/generations
-// - https://your-api.example.com/v1/embeddings
+for await (const chunk of stream) {
+  process.stdout.write(chunk.choices[0]?.delta?.content ?? '');
+  if (chunk.usage) console.log(chunk.usage);
+}
 ```
 
-## TypeScript Support
+Streams match the real API: one `id` for every chunk, `role` in the first delta, a final chunk with `finish_reason`, and, when `stream_options.include_usage` is set, a last chunk with empty `choices` and the token usage. Requests with tools stream `tool_calls` deltas, so `openai.chat.completions.stream(...).finalChatCompletion()` assembles them like a real call.
 
-This package includes TypeScript definitions out of the box. After installing the package, you can use it with full type support:
+## Responses API
+
+```js
+const response = await openai.responses.create({
+  model: 'gpt-4o-mini',
+  instructions: 'Be brief.',
+  input: 'Hello there',
+});
+
+response.output_text; // generated text
+response.usage; // { input_tokens, output_tokens, total_tokens, ... }
+```
+
+- `stream: true` emits the same events as the real API, from `response.created` through `response.output_text.delta` to `response.completed` (with usage). The SDK's `openai.responses.stream(...)` helper works too.
+- Function tools (`tools: [{ type: 'function', name, parameters }]`) return a `function_call` output item with arguments generated from the schema. `tool_choice: 'none'` returns text instead.
+
+## Embeddings
+
+The embeddings endpoint is mocked with full API compatibility: model dimension defaults (`1536` for `ada-002`/`3-small`, `3072` for `3-large`), the `dimensions` parameter, `encoding_format: 'base64'`, array and token-array inputs, usage reporting, and the same validation errors as the real API (missing parameters, non-embedding models, oversized arrays, etc.).
+
+```js
+const response = await openai.embeddings.create({
+  model: 'text-embedding-3-small',
+  input: 'The food was delicious and the waiter...',
+});
+// { object: 'list', data: [{ object: 'embedding', index: 0, embedding: [/* 1536 floats */] }],
+//   model: 'text-embedding-3-small', usage: { prompt_tokens: 11, total_tokens: 11 } }
+```
+
+**Deterministic vectors.** Vectors are derived from a hash of the input, not random, so the same input always produces the same unit-length vector, regardless of seeds, call order or test runs. That makes them ideal for snapshot tests and for checking cosine-similarity or deduplication logic in CI.
+
+> Vectors are deterministic but not semantically meaningful: two different strings do not produce similar vectors.
+
+## Images
+
+| Request                                          | Response                                                    |
+| ------------------------------------------------ | ----------------------------------------------------------- |
+| DALL·E (default)                                 | `url: 'https://placehold.co/1024x1024.png'` (uses `size`)   |
+| `response_format: 'b64_json'`                    | `b64_json` that decodes to a real PNG                       |
+| `model: 'gpt-image-1'` (any `gpt-image-*` model) | `b64_json` plus `usage`, with output tokens by `quality`    |
+
+## OpenAI-compatible services
+
+Set `baseUrl` to the service you call. The mock matches any path under it that ends in a known endpoint, so these all work:
+
+```js
+// Ollama, LM Studio, vLLM, LocalAI: the client calls /v1/chat/completions
+mockOpenAIResponse(true, { baseUrl: 'http://localhost:11434' });
+const ollama = new OpenAI({ apiKey: 'ollama', baseURL: 'http://localhost:11434/v1' });
+
+// A base URL that already includes /v1
+mockOpenAIResponse(true, { baseUrl: 'http://localhost:1234/v1' });
+
+// Azure OpenAI: /openai/deployments/{deployment}/chat/completions?api-version=...
+mockOpenAIResponse(true, { baseUrl: 'https://my-resource.openai.azure.com' });
+const azure = new AzureOpenAI({
+  endpoint: 'https://my-resource.openai.azure.com',
+  apiKey: 'test-key',
+  apiVersion: '2024-10-21',
+  deployment: 'my-gpt-4o',
+});
+// When the body has no model, the deployment name is used: response.model === 'my-gpt-4o'
+```
+
+Only the `baseUrl` host is intercepted. Requests to every other host go out as usual.
+
+## Unmocked endpoints
+
+Any other request under `baseUrl` gets a `404` with a clear message instead of reaching the real API:
+
+```
+404 openai-api-mock: GET /v1/models is not mocked. Add it with mock.addCustomEndpoint().
+```
+
+So a forgotten endpoint never bills your OpenAI account and never shows up as a vague "Connection error". Add what you need with `addCustomEndpoint`. If you also register your own nock interceptors on the same host, register them before calling `mockOpenAIResponse`, because nock tries interceptors in the order they were added.
+
+## Consistent outputs for testing
+
+### Seeds
+
+```js
+const mock = mockOpenAIResponse(true, { seed: 12345 });
+
+const a = await openai.chat.completions.create({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello' }] });
+mock.setSeed(12345);
+const b = await openai.chat.completions.create({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello' }] });
+
+a.choices[0].message.content === b.choices[0].message.content; // true
+```
+
+The mock uses its own Faker instance, so seeding it never changes the `faker` your own tests use.
+
+### Fixed response templates
+
+```js
+mockOpenAIResponse(true, { useFixedResponses: true });
+
+const response = await openai.chat.completions.create({
+  model: 'gpt-4o-mini',
+  messages: [{ role: 'user', content: 'Any message' }],
+});
+response.choices[0].message.content; // "This is a consistent test response."
+```
+
+Templates exist for `SIMPLE_CHAT`, `FUNCTION_CALL`, `TOOL_CALL`, `RESPONSE` (Responses API), `IMAGE_GENERATION` and `EMBEDDING`. They report the model you requested. Streaming requests are always generated.
+
+For more examples, see [CONSISTENCY_EXAMPLES.md](./CONSISTENCY_EXAMPLES.md).
+
+## See what each customer costs you in production
+
+This mock keeps your tests from spending money. Once you ship, [FlareLog](https://flarelog.dev), which I also build, shows what every AI call costs per customer, feature and plan, and your margin on each plan. You turn it on with one flag in its SDK.
+
+Because this mock returns realistic `usage`, you can try that locally before spending anything on OpenAI:
+
+```js
+import OpenAI from 'openai';
+import { mockOpenAIResponse } from 'openai-api-mock';
+import { flarelog, withAIContext } from '@flarelog/sdk';
+
+mockOpenAIResponse(true); // only api.openai.com is mocked; FlareLog's own requests go out
+flarelog({ apiKey: process.env.FLARELOG_API_KEY, ai: true });
+
+const openai = new OpenAI({ apiKey: 'test-key' });
+await withAIContext({ userId: 'cus_123', feature: 'chat', plan: 'pro' }, () =>
+  openai.chat.completions.create({
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: 'Hello' }],
+  }),
+);
+```
+
+The calls show up in FlareLog's AI cost view, priced at the model's real rates and grouped by customer. See the [FlareLog docs](https://docs.flarelog.dev) for setup.
+
+## Upgrading from 0.4
+
+0.5.0 changes some defaults. See [CHANGELOG.md](./CHANGELOG.md) for the full list.
+
+- **Mocking no longer turns on when `NODE_ENV` is unset.** Pass `true`, set `OPENAI_API_MOCK=1`, or set `NODE_ENV=development`.
+- **`stopMocking()` only removes this library's mocks.** If you relied on it to clear your own nock mocks, call `nock.cleanAll()` yourself.
+- **`model` is returned as requested** (`gpt-4o-mini`, not `gpt-4o-mini-mock`).
+- **`usage` is estimated from the request** instead of fixed numbers. Fixed templates keep their fixed usage.
+- **Unmocked endpoints on the base URL answer 404** instead of failing with a network error.
+- **DALL·E image URLs point to placehold.co.** The old placeholder host no longer exists.
+
+## TypeScript
+
+Type definitions are included:
 
 ```typescript
-import { mockOpenAIResponse, MockOptions } from 'openai-api-mock';
+import { mockOpenAIResponse, stopMocking, type MockOptions } from 'openai-api-mock';
 
-// Configure with TypeScript types
-const options: MockOptions = {
-  includeErrors: true, // Optional: simulate random API errors
-  latency: 1000, // Optional: add 1 second delay
-  logRequests: true, // Optional: log requests to console
-  seed: 12345, // Optional: seed for consistent responses
-  useFixedResponses: true, // Optional: use fixed response templates
-  baseUrl: 'https://api.openai.com', // Optional: custom base URL
-};
-
+const options: MockOptions = { seed: 12345, errorRate: 0.1, includeErrors: true };
 const mock = mockOpenAIResponse(true, options);
 
-// TypeScript provides full type checking and autocompletion
-console.log(mock.isActive); // boolean
-mock.stopMocking(); // function
-mock.setSeed(54321); // function with type checking
-mock.resetSeed(); // function
-
-// Template methods with type safety
-const templates = mock.getResponseTemplates(); // Record<string, any>
-const customTemplate = mock.createResponseTemplate('SIMPLE_CHAT', {
-  choices: [{ message: { content: 'Custom content' } }],
-});
-
-// Custom endpoints with type safety
-mock.addCustomEndpoint('POST', '/v1/custom', (uri, body) => {
-  return [200, { custom: 'response' }];
-});
+mock.addCustomEndpoint('POST', '/v1/custom', (uri, body) => [200, { custom: 'response' }]);
+stopMocking();
 ```
-
-## Dependencies
-
-This module depends on the following npm packages:
-
-- `nock` : For intercepting HTTP calls.
-- `@faker-js/faker` : For generating fake data.
 
 ## License
 
-This project is licensed under the MIT License.
+MIT

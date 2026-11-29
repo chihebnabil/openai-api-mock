@@ -19,7 +19,7 @@ describe('Mock OpenAI with custom baseUrl', () => {
 
     expect(response).toHaveProperty('id');
     expect(response).toHaveProperty('object', 'chat.completion');
-    expect(response.model).toEqual('gpt-3.5-turbo-mock');
+    expect(response.model).toEqual('gpt-3.5-turbo');
   });
 
   test('should mock custom base URL for chat completions', async () => {
@@ -42,7 +42,7 @@ describe('Mock OpenAI with custom baseUrl', () => {
 
     expect(response).toHaveProperty('id');
     expect(response).toHaveProperty('object', 'chat.completion');
-    expect(response.model).toEqual('gpt-4-mock');
+    expect(response.model).toEqual('gpt-4');
     expect(Array.isArray(response.choices)).toBe(true);
     expect(response.choices[0]).toHaveProperty('message');
     expect(response.choices[0].message).toHaveProperty('role', 'assistant');
@@ -119,7 +119,7 @@ describe('Mock OpenAI with custom baseUrl', () => {
     });
 
     expect(azureResponse).toHaveProperty('object', 'chat.completion');
-    expect(azureResponse.model).toEqual('gpt-4-mock');
+    expect(azureResponse.model).toEqual('gpt-4');
 
     stopMocking(); // Clean up before next test
 
@@ -141,7 +141,7 @@ describe('Mock OpenAI with custom baseUrl', () => {
     });
 
     expect(localResponse).toHaveProperty('object', 'chat.completion');
-    expect(localResponse.model).toEqual('llama2-mock');
+    expect(localResponse.model).toEqual('llama2');
   });
 
   test('should handle streaming with custom base URL', async () => {
@@ -197,7 +197,7 @@ describe('Mock OpenAI with custom baseUrl', () => {
     });
 
     // This should be mocked
-    expect(customResponse.model).toEqual('gpt-4-mock');
+    expect(customResponse.model).toEqual('gpt-4');
     expect(customResponse).toHaveProperty('id');
     expect(customResponse).toHaveProperty('object', 'chat.completion');
 

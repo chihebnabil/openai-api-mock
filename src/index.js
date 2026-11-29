@@ -1,252 +1,301 @@
 import nock from 'nock';
-import { faker } from '@faker-js/faker';
-import { getChatResponce } from './chat.js';
+import { faker } from './utils/faker.js';
+import { getChatResponse } from './chat.js';
 import { createChatStream } from './chat.stream.js';
-import { getImageResponce } from './image.js';
+import { getImageResponse } from './image.js';
 import {
   getEmbeddingResponse,
   getFixedEmbeddingResponse,
   validateEmbeddingRequest,
 } from './embeddings.js';
+import { createResponse, createResponseStream, validateResponsesRequest } from './responses.js';
+import { apiError, rateLimitError, serverError } from './utils/errors.js';
 import { createResponseTemplate, RESPONSE_TEMPLATES } from './utils/responseTemplates.js';
 
 const OPEN_AI_BASE_URL = 'https://api.openai.com';
-const CHAT_COMPLETIONS_ENDPOINT = '/v1/chat/completions';
-const IMAGE_GENERATIONS_ENDPOINT = '/v1/images/generations';
-const EMBEDDINGS_ENDPOINT = '/v1/embeddings';
-// For custom base URLs, paths don't include /v1 prefix
-const CHAT_COMPLETIONS_ENDPOINT_NO_PREFIX = '/chat/completions';
-const IMAGE_GENERATIONS_ENDPOINT_NO_PREFIX = '/images/generations';
-const EMBEDDINGS_ENDPOINT_NO_PREFIX = '/embeddings';
-const customScopes = []; // Track custom scopes
+const CATCH_ALL_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+// Every interceptor this module registered, so stopMocking() removes exactly
+// these and leaves the host project's own nock mocks alone.
+const ownInterceptors = new Set();
+
+/**
+ * Decide whether mocking should turn on. Mocking is opt-in: `force`, the
+ * OPENAI_API_MOCK environment variable, or NODE_ENV=development. An unset
+ * NODE_ENV does NOT count as development, so a production server that never
+ * sets NODE_ENV can't end up serving fake AI responses.
+ */
+function shouldMock(force) {
+  if (force) return true;
+  const flag = process.env.OPENAI_API_MOCK;
+  if (flag !== undefined && flag !== '') {
+    return !['0', 'false', 'off', 'no'].includes(flag.trim().toLowerCase());
+  }
+  return process.env.NODE_ENV === 'development';
+}
+
+function parseBody(body) {
+  if (typeof body !== 'string') return body ?? {};
+  try {
+    return JSON.parse(body);
+  } catch {
+    return {};
+  }
+}
+
+function stripQuery(path) {
+  const q = path.indexOf('?');
+  return q === -1 ? path : path.slice(0, q);
+}
+
+/**
+ * Match any path under the base URL that ends with the endpoint suffix. One
+ * rule covers `/v1/chat/completions` (OpenAI, Ollama, LM Studio, vLLM),
+ * `/chat/completions` (base URLs that already include /v1) and Azure's
+ * `/openai/deployments/{name}/chat/completions?api-version=...`.
+ */
+function endpointMatcher(basePath, suffix) {
+  return path => {
+    const clean = stripQuery(path);
+    return clean.startsWith(basePath) && clean.endsWith(suffix);
+  };
+}
+
+/** Azure puts the deployment in the path and may omit `model` from the body. */
+function modelFromPath(path) {
+  const match = stripQuery(path).match(/\/deployments\/([^/]+)\//);
+  return match ? decodeURIComponent(match[1]) : undefined;
+}
+
 /**
  * Mock OpenAI API responses
- * @param {boolean} force - Force mocking regardless of environment
+ * @param {boolean} force - Mock regardless of environment
  * @param {Object} options - Additional configuration options
- * @param {boolean} options.includeErrors - Whether to include error scenarios in mocking
- * @param {number} options.latency - Artificial latency in ms to simulate network delay
- * @param {boolean} options.logRequests - Whether to log incoming requests
- * @param {number|string} options.seed - Seed value for consistent/deterministic responses
- * @param {boolean} options.useFixedResponses - Whether to use predefined fixed response templates
- * @param {string} options.baseUrl - Base URL for the OpenAI API or OpenAI-compatible service
  * @returns {Object} An object with control methods for the mocks
  */
 export function mockOpenAIResponse(force = false, options = {}) {
   const {
     includeErrors = false,
+    errorRate = 0.05,
     latency = 0,
+    streamChunkDelay = 20,
     logRequests = false,
     seed = null,
     useFixedResponses = false,
     baseUrl = OPEN_AI_BASE_URL,
   } = options;
 
-  // Set seed for consistent outputs if provided
   if (seed !== null) {
     faker.seed(seed);
-    if (logRequests) {
-      console.log(`[openai-api-mock] Using seed for consistent outputs: ${seed}`);
-    }
+    if (logRequests) console.log(`[openai-api-mock] Using seed for consistent outputs: ${seed}`);
   }
 
-  const env = process.env.NODE_ENV || 'development';
-
-  // Only proceed if in development or forced
-  if (env !== 'development' && !force) {
+  if (!shouldMock(force)) {
+    if (logRequests) {
+      console.log(
+        '[openai-api-mock] Not mocking: pass force=true, set OPENAI_API_MOCK=1 or NODE_ENV=development.',
+      );
+    }
     return { isActive: false, stopMocking };
   }
 
-  // Log the base URL being used for mocking
-  if (logRequests) {
-    console.log(`[openai-api-mock] Mocking requests to: ${baseUrl}`);
-  }
+  const url = new URL(baseUrl);
+  const origin = url.origin;
+  const basePath = url.pathname.replace(/\/+$/, '');
+  let catchAll = [];
 
-  // Determine correct endpoints based on base URL
-  const isDefaultBaseUrl = baseUrl === OPEN_AI_BASE_URL;
-  const chatEndpoint = isDefaultBaseUrl
-    ? CHAT_COMPLETIONS_ENDPOINT
-    : CHAT_COMPLETIONS_ENDPOINT_NO_PREFIX;
-  const imageEndpoint = isDefaultBaseUrl
-    ? IMAGE_GENERATIONS_ENDPOINT
-    : IMAGE_GENERATIONS_ENDPOINT_NO_PREFIX;
-  const embeddingsEndpoint = isDefaultBaseUrl ? EMBEDDINGS_ENDPOINT : EMBEDDINGS_ENDPOINT_NO_PREFIX;
+  if (logRequests) console.log(`[openai-api-mock] Mocking requests to: ${origin}${basePath}`);
 
-  // Mock chat completions endpoint
-  nock(baseUrl)
-    .post(chatEndpoint)
-    .delay(latency) // Add delay to the interceptor
-    .reply(function (uri, requestBody) {
-      if (logRequests) {
-        console.log(`[openai-api-mock] Chat request:`, JSON.stringify(requestBody, null, 2));
-      }
+  const register = interceptor => {
+    ownInterceptors.add(interceptor);
+    return interceptor;
+  };
 
+  const shouldFail = () =>
+    includeErrors && (errorRate >= 1 || faker.number.float({ min: 0, max: 1 }) < errorRate);
+
+  /** Register a POST handler for an endpoint suffix with shared logging and error handling. */
+  const handle = (suffix, label, handler) => {
+    const interceptor = nock(origin).persist().post(endpointMatcher(basePath, suffix));
+    register(interceptor);
+    interceptor.delay(latency).reply(function (uri, rawBody) {
+      const body = parseBody(rawBody);
+      if (logRequests)
+        console.log(`[openai-api-mock] ${label} request:`, JSON.stringify(body, null, 2));
       try {
-        // Validate minimal required fields
-        if (!requestBody.model || !requestBody.messages || !Array.isArray(requestBody.messages)) {
-          return [400, { error: { message: 'Invalid request. Missing required fields.' } }];
-        }
-
-        // Simulate random errors if enabled
-        if (includeErrors && Math.random() < 0.05) {
-          return [429, { error: { message: 'Rate limit exceeded' } }];
-        }
-
-        const isSteaming = requestBody.stream === true;
-
-        if (isSteaming) {
-          const stream = createChatStream(requestBody);
-          return [200, stream];
-        }
-
-        // Use fixed responses if enabled
-        if (useFixedResponses) {
-          if (requestBody.tools) {
-            return [200, createResponseTemplate('TOOL_CALL')];
-          } else if (requestBody.functions) {
-            return [200, createResponseTemplate('FUNCTION_CALL')];
-          } else {
-            return [200, createResponseTemplate('SIMPLE_CHAT')];
-          }
-        }
-
-        return [200, getChatResponce(requestBody)];
+        return handler(uri, body);
       } catch (error) {
-        console.error('[openai-api-mock] Error processing chat request:', error);
-        return [500, { error: { message: 'Internal server error in mock' } }];
+        console.error(`[openai-api-mock] Error processing ${label} request:`, error);
+        return serverError();
       }
-    })
-    .persist(); // Allow multiple requests
+    });
+  };
 
-  // Mock image generations endpoint
-  nock(baseUrl)
-    .post(imageEndpoint)
-    .delay(latency) // Add delay to the interceptor
-    .reply(function (uri, requestBody) {
-      if (logRequests) {
-        console.log(`[openai-api-mock] Image request:`, JSON.stringify(requestBody, null, 2));
-      }
+  handle('/chat/completions', 'Chat', (uri, body) => {
+    const model = body.model || modelFromPath(uri);
+    if (!model) {
+      return apiError(400, "Missing required parameter: 'model'.", {
+        code: 'missing_required_parameter',
+        param: 'model',
+      });
+    }
+    if (!Array.isArray(body.messages)) {
+      return apiError(400, "Missing required parameter: 'messages'.", {
+        code: 'missing_required_parameter',
+        param: 'messages',
+      });
+    }
+    const request = { ...body, model };
+    if (shouldFail()) return rateLimitError();
 
-      try {
-        // Validate minimal required fields
-        if (!requestBody.prompt) {
-          return [400, { error: { message: 'Invalid request. Missing prompt.' } }];
-        }
+    if (request.stream === true) {
+      return [
+        200,
+        createChatStream(request, { chunkDelay: streamChunkDelay }),
+        { 'Content-Type': 'text/event-stream' },
+      ];
+    }
 
-        // Simulate random errors if enabled
-        if (includeErrors && Math.random() < 0.05) {
-          return [
-            400,
-            { error: { message: 'Your request was rejected as a result of our safety system.' } },
-          ];
-        }
+    if (useFixedResponses) {
+      const type = request.tools
+        ? 'TOOL_CALL'
+        : request.functions
+          ? 'FUNCTION_CALL'
+          : 'SIMPLE_CHAT';
+      return [200, createResponseTemplate(type, { model })];
+    }
 
-        // Use fixed responses if enabled
-        if (useFixedResponses) {
-          return [200, createResponseTemplate('IMAGE_GENERATION')];
-        }
+    return [200, getChatResponse(request)];
+  });
 
-        return [200, getImageResponce(requestBody)];
-      } catch (error) {
-        console.error('[openai-api-mock] Error processing image request:', error);
-        return [500, { error: { message: 'Internal server error in mock' } }];
-      }
-    })
-    .persist(); // Allow multiple requests
+  handle('/responses', 'Responses', (uri, body) => {
+    const request = { ...body, model: body.model || modelFromPath(uri) };
+    const invalid = validateResponsesRequest(request);
+    if (invalid) return invalid;
+    if (shouldFail()) return rateLimitError();
 
-  // Mock embeddings endpoint
-  nock(baseUrl)
-    .post(embeddingsEndpoint)
-    .delay(latency) // Add delay to the interceptor
-    .reply(function (uri, requestBody) {
-      if (logRequests) {
-        console.log(`[openai-api-mock] Embeddings request:`, JSON.stringify(requestBody, null, 2));
-      }
+    if (request.stream === true) {
+      return [
+        200,
+        createResponseStream(request, { chunkDelay: streamChunkDelay }),
+        { 'Content-Type': 'text/event-stream' },
+      ];
+    }
 
-      try {
-        // Validate request against the OpenAI API contract
-        const validationError = validateEmbeddingRequest(requestBody);
-        if (validationError) {
-          return validationError;
-        }
+    if (useFixedResponses) {
+      return [200, createResponseTemplate('RESPONSE', { model: request.model })];
+    }
 
-        // Simulate random errors if enabled
-        if (includeErrors && Math.random() < 0.05) {
-          return [429, { error: { message: 'Rate limit exceeded' } }];
-        }
+    return [200, createResponse(request)];
+  });
 
-        // Use fixed responses if enabled
-        if (useFixedResponses) {
-          return [200, getFixedEmbeddingResponse(requestBody, createResponseTemplate('EMBEDDING'))];
-        }
+  handle('/images/generations', 'Image', (uri, body) => {
+    if (!body.prompt) {
+      return apiError(400, "Missing required parameter: 'prompt'.", {
+        code: 'missing_required_parameter',
+        param: 'prompt',
+      });
+    }
+    if (shouldFail()) {
+      return apiError(400, 'Your request was rejected as a result of our safety system.', {
+        type: 'image_generation_user_error',
+        code: 'content_policy_violation',
+      });
+    }
+    if (useFixedResponses) return [200, createResponseTemplate('IMAGE_GENERATION')];
+    return [200, getImageResponse(body)];
+  });
 
-        return [200, getEmbeddingResponse(requestBody)];
-      } catch (error) {
-        console.error('[openai-api-mock] Error processing embeddings request:', error);
-        return [500, { error: { message: 'Internal server error in mock' } }];
-      }
-    })
-    .persist(); // Allow multiple requests
+  handle('/embeddings', 'Embeddings', (uri, body) => {
+    const request = { ...body, model: body.model || modelFromPath(uri) };
+    const validationError = validateEmbeddingRequest(request);
+    if (validationError) return validationError;
+    if (shouldFail()) return rateLimitError();
+    if (useFixedResponses) {
+      return [200, getFixedEmbeddingResponse(request, createResponseTemplate('EMBEDDING'))];
+    }
+    return [200, getEmbeddingResponse(request)];
+  });
 
-  // Enable other network connections (block only the configured base URL)
-  const baseUrlHost = new URL(baseUrl).hostname;
-  nock.enableNetConnect(host => host !== baseUrlHost);
+  /**
+   * Anything else under the base URL answers 404 with a clear message, so an
+   * unmocked endpoint never reaches the real API (and never bills you) and
+   * never surfaces as an opaque "Connection error". Registered last; nock
+   * tries interceptors in registration order.
+   */
+  const addCatchAll = () => {
+    catchAll = CATCH_ALL_METHODS.map(method => {
+      const interceptor = nock(origin)
+        .persist()
+        .intercept(path => stripQuery(path).startsWith(basePath), method);
+      register(interceptor);
+      interceptor.reply(404, uri => ({
+        error: {
+          message: `openai-api-mock: ${method} ${stripQuery(uri)} is not mocked. Add it with mock.addCustomEndpoint().`,
+          type: 'invalid_request_error',
+          param: null,
+          code: 'unknown_url',
+        },
+      }));
+      return interceptor;
+    });
+  };
+
+  const removeCatchAll = () => {
+    for (const interceptor of catchAll) {
+      nock.removeInterceptor(interceptor);
+      ownInterceptors.delete(interceptor);
+    }
+    catchAll = [];
+  };
+
+  addCatchAll();
 
   return {
     isActive: true,
     stopMocking,
 
-    /**
-     * Resets the faker seed to ensure consistent outputs for subsequent requests
-     * @param {number|string} newSeed - New seed value to use
-     */
+    /** Reseed for deterministic outputs from here on. */
     setSeed(newSeed) {
       faker.seed(newSeed);
-      if (logRequests) {
-        console.log(`[openai-api-mock] Seed updated to: ${newSeed}`);
-      }
+      if (logRequests) console.log(`[openai-api-mock] Seed updated to: ${newSeed}`);
     },
 
-    /**
-     * Resets faker to use random values (removes deterministic behavior)
-     */
+    /** Go back to random outputs. */
     resetSeed() {
       faker.seed();
-      if (logRequests) {
-        console.log(`[openai-api-mock] Seed reset - using random values`);
-      }
+      if (logRequests) console.log(`[openai-api-mock] Seed reset - using random values`);
     },
 
-    /**
-     * Get available response templates
-     * @returns {Object} Available response templates
-     */
     getResponseTemplates() {
       return RESPONSE_TEMPLATES;
     },
 
-    /**
-     * Create a custom response template
-     * @param {string} templateType - Type of template to use
-     * @param {Object} overrides - Values to override in the template
-     * @returns {Object} Response template with overrides applied
-     */
     createResponseTemplate,
 
     /**
-     * Adds a custom endpoint mock
-     * @param {string} method - HTTP method (e.g., 'GET', 'POST')
-     * @param {string} path - Endpoint path (e.g., '/v1/custom')
-     * @param {Function} handler - Function returning [statusCode, responseBody]
+     * Mock an extra endpoint on the configured base URL.
+     * @param {string} method - HTTP method (e.g. 'GET', 'POST')
+     * @param {string} path - Path on the base URL's origin (e.g. '/v1/models')
+     * @param {Function} handler - (uri, body) => [statusCode, responseBody]
      */
     addCustomEndpoint(method, path, handler) {
-      const methodLower = method.toLowerCase();
-      const scope = nock(baseUrl)[methodLower](path).reply(handler).persist(); // Keep the mock active indefinitely
-      customScopes.push(scope);
+      removeCatchAll(); // keep the 404 fallback behind the new endpoint
+      const interceptor = nock(origin).persist().intercept(path, method.toUpperCase());
+      register(interceptor);
+      interceptor.reply(handler);
+      addCatchAll();
     },
   };
 }
 
+/**
+ * Remove every mock this module registered. Mocks the host project set up
+ * with nock directly are left in place.
+ */
 export function stopMocking() {
-  nock.cleanAll();
-  customScopes.length = 0; // Clear the custom scopes array
+  for (const interceptor of ownInterceptors) {
+    nock.removeInterceptor(interceptor);
+  }
+  ownInterceptors.clear();
 }

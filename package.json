@@ -1,7 +1,7 @@
 {
   "name": "openai-api-mock",
-  "version": "0.4.1",
-  "description": "A Node.js module for mocking OpenAI-compatible API responses (chat, embeddings, images) in a development environment with consistency mechanisms for deterministic testing",
+  "version": "0.5.0",
+  "description": "Mock the OpenAI API and OpenAI-compatible APIs (chat, Responses, embeddings, images) in Node.js, with realistic token usage and deterministic outputs for testing",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chihebnabil/openai-api-mock.git"
@@ -30,7 +30,12 @@
     "rag",
     "vector",
     "similarity",
-    "semantic-search"
+    "semantic-search",
+    "responses-api",
+    "streaming",
+    "token-usage",
+    "ollama",
+    "azure-openai"
   ],
   "scripts": {
     "build": "vite build",
@@ -55,7 +60,8 @@
   },
   "files": [
     "dist",
-    "index.d.ts"
+    "index.d.ts",
+    "CHANGELOG.md"
   ],
   "dependencies": {
     "@faker-js/faker": "^10.0.0",
@@ -69,6 +75,6 @@
     "vite": "^8.0.0"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^20.19.0 || >=22.13.0"
   }
 }

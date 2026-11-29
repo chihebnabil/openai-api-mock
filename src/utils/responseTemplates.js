@@ -19,7 +19,7 @@ export const RESPONSE_TEMPLATES = {
     ],
     created: 1640995200,
     id: 'chatcmpl-test123456789',
-    model: 'gpt-3.5-mock',
+    model: 'gpt-4o-mini',
     object: 'chat.completion',
     usage: {
       completion_tokens: 10,
@@ -32,7 +32,7 @@ export const RESPONSE_TEMPLATES = {
     id: 'chatcmpl-test123456789',
     object: 'chat.completion',
     created: 1640995200,
-    model: 'gpt-3.5-mock',
+    model: 'gpt-4o-mini',
     choices: [
       {
         index: 0,
@@ -58,7 +58,7 @@ export const RESPONSE_TEMPLATES = {
     id: 'chatcmpl-test123456789',
     object: 'chat.completion',
     created: 1640995200,
-    model: 'gpt-3.5-mock',
+    model: 'gpt-4o-mini',
     choices: [
       {
         index: 0,
@@ -84,6 +84,43 @@ export const RESPONSE_TEMPLATES = {
       completion_tokens: 19,
       total_tokens: 100,
     },
+  },
+
+  RESPONSE: {
+    id: 'resp_test123456789',
+    object: 'response',
+    created_at: 1640995200,
+    status: 'completed',
+    error: null,
+    incomplete_details: null,
+    model: 'gpt-4o-mini',
+    output: [
+      {
+        type: 'message',
+        id: 'msg_test123456789',
+        status: 'completed',
+        role: 'assistant',
+        content: [
+          {
+            type: 'output_text',
+            text: 'This is a consistent test response.',
+            annotations: [],
+            logprobs: [],
+          },
+        ],
+      },
+    ],
+    parallel_tool_calls: true,
+    tool_choice: 'auto',
+    tools: [],
+    usage: {
+      input_tokens: 20,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: 10,
+      output_tokens_details: { reasoning_tokens: 0 },
+      total_tokens: 30,
+    },
+    metadata: {},
   },
 
   IMAGE_GENERATION: {
