@@ -1,0 +1,93 @@
+name: Release
+
+# Publishes to npm when a `v*` tag is pushed, e.g. `git tag v0.5.0 && git push origin v0.5.0`.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  # Create the GitHub release for the tag.
+  contents: write
+  # Let `npm publish --provenance` sign the package with this workflow's identity.
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      # A tag that disagrees with package.json would publish a version nobody
+      # expects, or leave a tag pointing at unreleased code.
+      - name: Verify tag matches package.json version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          echo "tag=$TAG_VERSION package.json=$PKG_VERSION"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $PKG_VERSION"
+            exit 1
+          fi
+
+      - name: Check the version is not already published
+        run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if npm view "openai-api-mock@$PKG_VERSION" version >/dev/null 2>&1; then
+            echo "::error::$PKG_VERSION is already on npm. Bump the version first."
+            exit 1
+          fi
+
+      # Fail fast instead of hitting ENEEDAUTH after the whole test run.
+      - name: Check the npm token is set
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::The NPM_TOKEN secret is missing. Add an npm automation token under Settings > Environments > npm > Environment secrets."
+            exit 1
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npx prettier --check src __tests__ index.d.ts
+
+      # `pretest` builds dist, and the tests run against the built package.
+      - name: Test
+        run: npm test
+
+      - name: Check package contents
+        run: |
+          npm pack --dry-run 2>&1 | tee pack.txt
+          if grep -qE '\.map$' pack.txt; then
+            echo "::error::Sourcemaps would be published"
+            exit 1
+          fi
+
+      - name: Publish
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Create GitHub release
+        run: |
+          NOTES="$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md)"
+          if [ -z "$NOTES" ]; then
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$NOTES"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
