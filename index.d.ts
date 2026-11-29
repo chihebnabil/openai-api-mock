@@ -1,12 +1,23 @@
 export interface MockOptions {
   /**
-   * When true, randomly simulates API errors
+   * When true, randomly simulates API errors (429 for chat, responses and
+   * embeddings; a content-policy 400 for images). Follows `seed`.
    */
   includeErrors?: boolean;
+  /**
+   * Share of requests that fail when `includeErrors` is on, from 0 to 1.
+   * @default 0.05
+   */
+  errorRate?: number;
   /**
    * Adds artificial delay to responses in milliseconds
    */
   latency?: number;
+  /**
+   * Delay between streamed chunks in milliseconds
+   * @default 20
+   */
+  streamChunkDelay?: number;
   /**
    * Logs incoming requests to console for debugging
    */
@@ -32,7 +43,7 @@ export interface MockControl {
    */
   isActive: boolean;
   /**
-   * Stops all active mocks
+   * Removes every mock this library registered. Your own nock mocks stay.
    */
   stopMocking: () => void;
   /**
@@ -68,9 +79,16 @@ export interface MockControl {
 }
 
 /**
- * Sets up mocking for OpenAI API responses
- * @param force - If true, forces mocking regardless of environment. If false, only mocks in development
+ * Sets up mocking for OpenAI API responses.
+ * @param force - Mock regardless of environment. Otherwise mocking only turns
+ *   on with OPENAI_API_MOCK=1 or NODE_ENV=development (an unset NODE_ENV does
+ *   not count).
  * @param options - Configuration options for the mock behavior
  * @returns Object with control methods for the mock
  */
 export function mockOpenAIResponse(force?: boolean, options?: MockOptions): MockControl;
+
+/**
+ * Removes every mock this library registered. Your own nock mocks stay.
+ */
+export function stopMocking(): void;
